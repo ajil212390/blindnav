@@ -17,6 +17,7 @@ class DetectedObject {
   final double height;
   final double distanceMeters;
   final int stepCount;
+  final bool isDoorOpen;
 
   DetectedObject({
     required this.label,
@@ -27,9 +28,11 @@ class DetectedObject {
     required this.height,
     required this.distanceMeters,
     this.stepCount = 0,
+    this.isDoorOpen = false,
   });
 
   bool get isStaircase => label.toLowerCase().contains('stair');
+  bool get isDoor => label.toLowerCase().contains('door');
 
   /// Returns if the object is Left, Right, or Center
   String get locationLabel {
@@ -60,6 +63,9 @@ class VisionService {
     'door': 2.10,
     'open door': 2.10,
     'closed door': 2.10,
+    'staircase': 2.50,
+    'stairs': 2.50,
+    'stair': 0.18, // Single step height
     'laptop': 0.25,
     'cell phone': 0.15,
     'bottle': 0.25,
@@ -82,6 +88,9 @@ class VisionService {
     'home good': 0.20,
     'fashion good': 0.30,
   };
+
+  // Average step height in meters (standard stair step)
+  static const double _avgStepHeight = 0.18;
 
   static const double _focalLength = 800.0;
 
@@ -133,6 +142,7 @@ class VisionService {
       final List<Map<String, dynamic>> mlLabels = [];
 
       // --- ML Kit Image Labeling ---
+      img.Image? decodedImageForAnalysis;
       try {
         final inputImage = InputImage.fromFilePath(filePath);
         final labels = await _imageLabeler.processImage(inputImage);
@@ -141,14 +151,80 @@ class VisionService {
           final text = label.label.toLowerCase();
           mlLabels.add({'text': text, 'label': label.label, 'confidence': label.confidence});
           
-          // Non-box notifications (Stairs, Glasses) - keep these
-          if (text.contains('stair') || 
-              text.contains('glasses') || 
+          // Stair detection with step count estimation
+          if (text.contains('stair') || text.contains('step') || text.contains('staircase')) {
+            // Decode image for step counting if not already decoded
+            if (decodedImageForAnalysis == null) {
+              decodedImageForAnalysis = img.decodeImage(imageBytes);
+            }
+            
+            int estimatedSteps = 0;
+            if (decodedImageForAnalysis != null) {
+              estimatedSteps = _estimateStairStepCount(decodedImageForAnalysis!);
+            }
+            
+            detections.add(DetectedObject(
+              label: 'Staircase',
+              confidence: label.confidence,
+              left: 0.1, 
+              top: 0.1,
+              width: 0.8,
+              height: 0.8,
+              distanceMeters: 2.0,
+              stepCount: estimatedSteps,
+            ));
+          }
+          
+          // Door detection with open/close status
+          if (text.contains('door')) {
+            bool isOpen = text.contains('open') || 
+                          mlLabels.any((l) => (l['text'] as String).contains('open'));
+            bool isClosed = text.contains('close') || text.contains('closed') ||
+                           mlLabels.any((l) => (l['text'] as String).contains('close'));
+            
+            String doorLabel = isOpen ? 'Open Door' : (isClosed ? 'Closed Door' : 'Door');
+            
+            detections.add(DetectedObject(
+              label: doorLabel,
+              confidence: label.confidence,
+              left: 0.1, 
+              top: 0.1,
+              width: 0.8,
+              height: 0.8,
+              distanceMeters: 2.5,
+              isDoorOpen: isOpen,
+            ));
+          }
+          
+          // Glasses detection
+          if (text.contains('glasses') || 
               text.contains('sunglasses') || 
               text.contains('spectacles')) {
             
             detections.add(DetectedObject(
               label: label.label,
+              confidence: label.confidence,
+              left: 0.1, 
+              top: 0.1,
+              width: 0.8,
+              height: 0.8,
+              distanceMeters: 2.0,
+              stepCount: 0,
+            ));
+          }
+
+          // Sign and Board detection for OCR triggering
+          if (text.contains('sign') || 
+              text.contains('billboard') || 
+              text.contains('poster') || 
+              text.contains('placard') ||
+              text.contains('banner') ||
+              text.contains('menu') || 
+              text.contains('whiteboard') || 
+              text.contains('blackboard')) {
+            
+            detections.add(DetectedObject(
+              label: 'Sign board (${label.label})', // Ensures main.dart detects "sign" keyword
               confidence: label.confidence,
               left: 0.1, 
               top: 0.1,
@@ -190,21 +266,47 @@ class VisionService {
           final height = y2 - y1;
 
           String label = result["tag"].toString();
+          int detectedStepCount = 0;
+          bool doorIsOpen = false;
 
-          // Refine 'door' label if ML Kit found more specifics
-          if (label == 'door') {
-            for (var ml in mlLabels) {
-              String t = ml['text'] as String;
-              if (t.contains('door')) {
-                if (t.contains('open')) {
-                  label = "Open Door";
-                  break;
-                } else if (t.contains('close')) {
-                  label = "Closed Door";
-                  break;
+          // Refine 'door' label - detect if open or closed using image analysis
+          if (label.toLowerCase() == 'door') {
+            if (!imageDecoded) {
+              decodedImage = img.decodeImage(imageBytes);
+              imageDecoded = true;
+            }
+            if (decodedImage != null) {
+              doorIsOpen = _analyzeDoorState(decodedImage!, x1, y1, width, height);
+              label = doorIsOpen ? "Open Door" : "Closed Door";
+            } else {
+              // Fallback to ML Kit labels
+              for (var ml in mlLabels) {
+                String t = ml['text'] as String;
+                if (t.contains('door')) {
+                  if (t.contains('open')) {
+                    label = "Open Door";
+                    doorIsOpen = true;
+                    break;
+                  } else if (t.contains('close')) {
+                    label = "Closed Door";
+                    break;
+                  }
                 }
               }
             }
+          }
+          
+          // Detect stairs and estimate step count
+          if (label.toLowerCase().contains('stair') || 
+              mlLabels.any((l) => (l['text'] as String).contains('stair'))) {
+            if (!imageDecoded) {
+              decodedImage = img.decodeImage(imageBytes);
+              imageDecoded = true;
+            }
+            if (decodedImage != null) {
+              detectedStepCount = _estimateStairStepCount(decodedImage!, x: x1.toInt(), y: y1.toInt(), w: width.toInt(), h: height.toInt());
+            }
+            label = "Staircase";
           }
 
           // Traffic Light Color Detection
@@ -214,7 +316,7 @@ class VisionService {
               imageDecoded = true;
             }
             if (decodedImage != null) {
-              final color = _detectTrafficLightColor(decodedImage!, x1, y1, width, height);
+              final color = _detectTrafficLightColor(decodedImage, x1, y1, width, height);
               if (color != null) {
                 label = 'Traffic Light ($color)';
               }
@@ -243,7 +345,8 @@ class VisionService {
             width: normalizedWidth.clamp(0.0, 1.0),
             height: normalizedHeight.clamp(0.0, 1.0),
             distanceMeters: _estimateDistance(normalizedHeight, imageHeight, label),
-            stepCount: 0,
+            stepCount: detectedStepCount,
+            isDoorOpen: doorIsOpen,
           ));
         }
       }
@@ -320,6 +423,129 @@ class VisionService {
     history.add(newReading);
     if (history.length > _historySize) history.removeAt(0);
     return history.reduce((a, b) => a + b) / history.length;
+  }
+
+  /// Estimate the number of steps in a staircase using edge detection
+  /// Analyzes horizontal lines in the image to count steps
+  int _estimateStairStepCount(img.Image image, {int? x, int? y, int? w, int? h}) {
+    try {
+      // Crop to the region of interest if coordinates provided
+      img.Image regionImage;
+      if (x != null && y != null && w != null && h != null) {
+        int ix = x.clamp(0, image.width - 1);
+        int iy = y.clamp(0, image.height - 1);
+        int iw = w.clamp(1, image.width - ix);
+        int ih = h.clamp(1, image.height - iy);
+        regionImage = img.copyCrop(image, x: ix, y: iy, width: iw, height: ih);
+      } else {
+        // Use center portion of image for stair detection
+        int cropX = (image.width * 0.2).toInt();
+        int cropY = (image.height * 0.3).toInt();
+        int cropW = (image.width * 0.6).toInt();
+        int cropH = (image.height * 0.5).toInt();
+        regionImage = img.copyCrop(image, x: cropX, y: cropY, width: cropW, height: cropH);
+      }
+
+      // Convert to grayscale and apply edge detection
+      final grayscale = img.grayscale(regionImage);
+      final edges = img.sobel(grayscale);
+
+      // Count horizontal edge transitions (steps appear as horizontal lines)
+      int stepCount = 0;
+      int lastEdgeY = -10; // Minimum distance between detected steps
+      final minStepGap = (regionImage.height / 20).round().clamp(3, 15);
+
+      // Scan vertically through the image
+      for (int scanY = 0; scanY < edges.height; scanY++) {
+        int edgePixelCount = 0;
+        
+        // Count strong horizontal edge pixels in this row
+        for (int scanX = 0; scanX < edges.width; scanX++) {
+          final pixel = edges.getPixel(scanX, scanY);
+          final intensity = pixel.r.toInt(); // Grayscale, so r=g=b
+          
+          // Strong horizontal edge detected
+          if (intensity > 100) {
+            edgePixelCount++;
+          }
+        }
+        
+        // If more than 30% of the row has edge pixels, likely a step edge
+        if (edgePixelCount > edges.width * 0.3) {
+          if (scanY - lastEdgeY > minStepGap) {
+            stepCount++;
+            lastEdgeY = scanY;
+          }
+        }
+      }
+
+      // Reasonable bounds for step count (typically 3-20 steps)
+      return stepCount.clamp(0, 25);
+    } catch (e) {
+      print('Error estimating step count: $e');
+      return 0;
+    }
+  }
+
+  /// Analyze if a door is open or closed based on image analysis
+  /// Looks for dark void (open door) vs solid surface (closed door)
+  bool _analyzeDoorState(img.Image image, double x, double y, double w, double h) {
+    try {
+      int ix = x.toInt().clamp(0, image.width - 1);
+      int iy = y.toInt().clamp(0, image.height - 1);
+      int iw = w.toInt().clamp(1, image.width - ix);
+      int ih = h.toInt().clamp(1, image.height - iy);
+
+      final doorRegion = img.copyCrop(image, x: ix, y: iy, width: iw, height: ih);
+      
+      // Analyze the center of the door region
+      int centerX = (doorRegion.width * 0.3).toInt();
+      int centerY = (doorRegion.height * 0.3).toInt();
+      int analyzeW = (doorRegion.width * 0.4).toInt();
+      int analyzeH = (doorRegion.height * 0.4).toInt();
+      
+      final centerRegion = img.copyCrop(doorRegion, 
+          x: centerX, y: centerY, width: analyzeW.clamp(1, doorRegion.width), height: analyzeH.clamp(1, doorRegion.height));
+
+      // Calculate average brightness and variance
+      double totalBrightness = 0;
+      int darkPixels = 0;
+      int totalPixels = 0;
+
+      for (final pixel in centerRegion) {
+        num r = pixel.r;
+        num g = pixel.g;
+        num b = pixel.b;
+        double brightness = (r + g + b) / 3;
+        totalBrightness += brightness;
+        totalPixels++;
+        
+        // Count very dark pixels (potential opening/void)
+        if (brightness < 50) {
+          darkPixels++;
+        }
+      }
+
+      if (totalPixels == 0) return false;
+
+      double avgBrightness = totalBrightness / totalPixels;
+      double darkRatio = darkPixels / totalPixels;
+
+      // Open door indicators:
+      // 1. Large dark void in center (looking through doorway)
+      // 2. Very low average brightness in door region
+      // 3. High ratio of dark pixels
+      
+      // Door is likely OPEN if:
+      // - More than 40% dark pixels (seeing through to dark room/hallway)
+      // - Or very low average brightness (< 60)
+      bool isOpen = darkRatio > 0.4 || avgBrightness < 60;
+
+      return isOpen;
+    } catch (e) {
+      print('Error analyzing door state: $e');
+      return false; // Default to closed if analysis fails
+    }
   }
 
   bool get isModelLoaded => _isModelLoaded;

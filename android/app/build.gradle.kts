@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.blindnav.blind_nav"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

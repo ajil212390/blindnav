@@ -54,11 +54,19 @@ class TtsService {
     String message;
     
     if (stepCount > 0) {
-      message = "Staircase detected at $distance meters with $stepCount steps";
+      message = "Caution! Staircase detected at $distance meters with approximately $stepCount steps. Please proceed with care.";
     } else {
-      message = "Staircase detected at $distance meters";
+      message = "Caution! Staircase detected at $distance meters. Please proceed with care.";
     }
     
+    await speak(message, force: true);
+  }
+  
+  /// Announce door detection with open/close status
+  Future<void> announceDoor(String doorLabel, double distanceMeters, bool isOpen) async {
+    final distance = distanceMeters.toStringAsFixed(1);
+    final status = isOpen ? "open" : "closed";
+    final message = "$doorLabel detected at $distance meters. The door appears to be $status.";
     await speak(message, force: true);
   }
 

@@ -54,6 +54,9 @@ dependencies:
   # Image processing
   image: ^4.5.4
   
+  # OCR - Switched to ML Kit for better accuracy
+  google_mlkit_text_recognition: ^0.15.0
+
   # Google ML Kit for accurate object detection
   google_mlkit_object_detection: ^0.15.0
   google_mlkit_commons: ^0.11.0
