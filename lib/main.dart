@@ -164,15 +164,17 @@ class _BlindSafeHomeScreenState extends State<BlindSafeHomeScreen> with WidgetsB
 
         if (danger.label.isNotEmpty) {
            HapticFeedback.heavyImpact(); // DANGER WARNING
-           announcement = "Caution! ${danger.label} ${danger.locationLabel} at ${danger.distanceMeters.toStringAsFixed(1)} meters.";
+           announcement = "Caution! There is a ${danger.label} ${danger.locationLabel} at ${danger.distanceMeters.toStringAsFixed(1)} meters.";
         } else {
-           // List top 3 items, provide direction for the closest one
-           final bestMatch = detections.first;
-           final topItemsLabel = detections.take(3).map((d) => d.label).toSet().join(', ');
-           final dist = bestMatch.distanceMeters.toStringAsFixed(1);
-           
-           announcement = "$topItemsLabel. ${bestMatch.label} is ${bestMatch.locationLabel}, $dist meters away.";
+            // Provide detail for top 5 objects
+            final itemsToShow = detections.take(5).toList();
+            final details = itemsToShow.map((d) {
+              return "${d.label} is ${d.locationLabel}, ${d.distanceMeters.toStringAsFixed(1)} meters away";
+            }).toList();
+            
+            announcement = "There is a ${details.join('. Next, ')}.";
         }
+
 
       }
 
@@ -238,39 +240,48 @@ class _BlindSafeHomeScreenState extends State<BlindSafeHomeScreen> with WidgetsB
   /// ----------------------------------------------------------
   
   void _showEmergencyDialog() {
-    final TextEditingController numberController = TextEditingController();
+    final bool alreadySet = _emergencyService.isConfigured;
+    final TextEditingController numberController = TextEditingController(
+      text: _emergencyService.emergencyNumber
+    );
     
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text("Emergency Setup"),
+        title: Text(alreadySet ? "Edit Emergency Number" : "Emergency Setup"),
         content: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text("Enter a phone number to SMS when a fall is detected."),
-            const SizedBox(height: 10),
+            const Text("This number will receive an SMS alert if a fall is detected."),
+            const SizedBox(height: 15),
             TextField(
               controller: numberController,
               keyboardType: TextInputType.phone,
+              style: const TextStyle(fontSize: 18),
               decoration: const InputDecoration(
-                labelText: "Carer Number",
+                labelText: "Emergency Phone Number",
+                hintText: "+91...",
                 border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.phone),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 15),
             Row(
               children: [
-                const Text("Drop Detection: "),
+                const Text("Fall Monitoring: ", style: TextStyle(fontWeight: FontWeight.bold)),
                 Switch(
                   value: _emergencyService.isMonitoring, 
+                  activeColor: Colors.red,
                   onChanged: (val) {
                      if (val) {
                        _emergencyService.startMonitoring();
                      } else {
                        _emergencyService.stopMonitoring();
                      }
-                     setState((){});
+                     Navigator.pop(ctx);
+                     _showEmergencyDialog(); // Refresh
                   }
                 )
               ],
@@ -279,26 +290,49 @@ class _BlindSafeHomeScreenState extends State<BlindSafeHomeScreen> with WidgetsB
         ),
         actions: [
           TextButton(
-            onPressed: () { 
-              Navigator.pop(ctx); 
-            },
-            child: const Text("Cancel"),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("CANCEL"),
           ),
           ElevatedButton(
-            onPressed: () {
-              if (numberController.text.isNotEmpty) {
-                _emergencyService.setEmergencyNumber(numberController.text);
-                _emergencyService.startMonitoring();
-                _ttsService.speak("Emergency contact saved and monitoring active.");
-                Navigator.pop(ctx);
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () async {
+              final newNumber = numberController.text.trim();
+              if (newNumber.isEmpty) {
+                _ttsService.speak("Please enter a valid number.");
+                return;
               }
+
+              if (alreadySet && newNumber != _emergencyService.emergencyNumber) {
+                // Confirmation required for edit
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (confirmCtx) => AlertDialog(
+                    title: const Text("Confirm Change?"),
+                    content: Text("Are you sure you want to change the emergency number to $newNumber?"),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(confirmCtx, false), child: const Text("NO")),
+                      TextButton(onPressed: () => Navigator.pop(confirmCtx, true), child: const Text("YES, CHANGE IT")),
+                    ],
+                  ),
+                );
+                
+                if (confirm != true) return;
+              }
+
+              await _emergencyService.setEmergencyNumber(newNumber);
+              if (!_emergencyService.isMonitoring) _emergencyService.startMonitoring();
+              
+              _ttsService.speak("Emergency contact saved successfully.");
+              if (mounted) Navigator.pop(ctx);
+              setState(() {});
             },
-            child: const Text("Save & Activate"),
+            child: const Text("SAVE"),
           )
         ],
       ),
     );
   }
+
 
   /// ----------------------------------------------------------
   /// APP LIFECYCLE
@@ -378,10 +412,22 @@ class _BlindSafeHomeScreenState extends State<BlindSafeHomeScreen> with WidgetsB
                 ),
               ),
 
+              // 3. Settings Button (Top Right)
+              Positioned(
+                top: 10,
+                right: 10,
+                child: IconButton(
+                  icon: const Icon(Icons.settings, color: Colors.white, size: 30),
+                  onPressed: _showEmergencyDialog,
+                  tooltip: "Emergency Settings",
+                ),
+              ),
+
             ],
           ),
         ),
       ),
+
     );
   }
 }

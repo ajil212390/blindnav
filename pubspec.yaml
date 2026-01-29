@@ -61,6 +61,7 @@ dependencies:
   google_mlkit_image_labeling: ^0.14.1
   sensors_plus: ^7.0.0
   geolocator: ^14.0.2
+  shared_preferences: ^2.3.5
 
 
 dev_dependencies:
